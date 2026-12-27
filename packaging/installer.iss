@@ -279,8 +279,18 @@ begin
          '', SW_HIDE, ewWaitUntilTerminated, Code);
   end;
   WizardForm.StatusLabel.Caption := 'Installing and starting the Windows service...';
-  RunExe('service install');
-  RunExe('service start');
+  if RunExe('service install') <> 0 then
+    MsgBox('The Windows service could not be installed.' + #13#10 +
+           'Log files: ' + ExpandConstant('{#DataDir}\logs'), mbError, MB_OK)
+  else begin
+    RunExe('service start');
+    WizardForm.StatusLabel.Caption := 'Waiting for the server to answer...';
+    if RunExe('wait-ready --seconds 60') <> 0 then
+      MsgBox('The service was installed but the server did not answer within 60 seconds.' + #13#10 +
+             'It may still be starting. If the browser shows "site can''t be reached", restart the PC or the' + #13#10 +
+             '"Gate & Dock Tracker" service (services.msc) and check the log files in:' + #13#10 +
+             ExpandConstant('{#DataDir}\logs'), mbInformation, MB_OK);
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
