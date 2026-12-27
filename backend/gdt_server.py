@@ -20,6 +20,7 @@ import os
 import socket
 import sys
 import webbrowser
+import time
 
 # make "app" importable both from source and when frozen
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -186,9 +187,50 @@ def cmd_reset_owner(a) -> int:
     return 0
 
 
+def _listening(port: int, timeout: float = 1.0) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _message(text: str, error: bool = True) -> None:
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, text, "Gate & Dock Tracker", 0x10 if error else 0x40)
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    print(text)
+
+
 def cmd_open(_a=None) -> int:
-    cfg = config.load()
-    webbrowser.open(f"{'https' if cfg.get('https') else 'http'}://localhost:{cfg['port']}/")
+    """Desktop/start-menu shortcut: make sure the server is up, then open the browser."""
+    try:
+        cfg = config.load()
+    except OSError:  # data folder readable by administrators only
+        cfg = dict(config.DEFAULT_CONFIG)
+    port = int(cfg["port"])
+    if not _listening(port) and sys.platform == "win32":
+        from winservice import service_command, service_state
+        state = service_state()
+        if state == "missing" and getattr(sys, "frozen", False):
+            service_command("install")
+        if service_state() != "running":
+            service_command("start")
+        for _ in range(30):
+            if _listening(port):
+                break
+            time.sleep(1)
+    if not _listening(port):
+        logdir = config.data_dir() / "logs"
+        _message(f"The Gate & Dock Tracker server is not running on port {port}.\n\n"
+                 "Right-click the Gate & Dock Tracker shortcut and choose 'Run as administrator' to start it.\n\n"
+                 f"If it still does not open, send the log files from:\n{logdir}")
+        return 1
+    webbrowser.open(f"{'https' if cfg.get('https') else 'http'}://localhost:{port}/")
     return 0
 
 
@@ -197,13 +239,15 @@ def main(argv: list[str] | None = None) -> int:
     if not argv:
         if sys.platform == "win32" and getattr(sys, "frozen", False):
             from winservice import dispatch_or_console
-            return dispatch_or_console(cmd_run)
+            return dispatch_or_console(cmd_run, setup_logging)
         return cmd_run()
     p = argparse.ArgumentParser(prog="GateDockTracker")
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("run")
     sub.add_parser("version")
     sub.add_parser("open")
+    wr = sub.add_parser("wait-ready")
+    wr.add_argument("--seconds", type=int, default=60)
     cp = sub.add_parser("check-port")
     cp.add_argument("port", type=int)
     for name in ("configure", "test-db"):
@@ -233,6 +277,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.cmd == "open":
         return cmd_open()
+    if a.cmd == "wait-ready":
+        port = int(config.load()["port"])
+        for _ in range(max(1, a.seconds)):
+            if _listening(port):
+                return 0
+            time.sleep(1)
+        return 1
     if a.cmd == "check-port":
         return 0 if port_free(a.port) else 1
     if a.cmd == "configure":

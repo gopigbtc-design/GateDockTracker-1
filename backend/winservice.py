@@ -30,6 +30,9 @@ except ImportError:  # non-Windows / development
     HAVE_WIN32 = False
 
 
+_setup_logging = None
+
+
 def _child_cmd() -> list[str]:
     if getattr(sys, "frozen", False):
         return [sys.executable, "run"]
@@ -63,8 +66,11 @@ if HAVE_WIN32:
                     self.child.kill()
 
         def SvcDoRun(self):  # noqa: N802
-            from gdt_server import setup_logging
-            setup_logging("service")
+            if _setup_logging:
+                try:
+                    _setup_logging("service")
+                except Exception:  # noqa: BLE001  logging must never stop the service
+                    pass
             log = logging.getLogger("service")
             servicemanager.LogMsg(servicemanager.EVENTLOG_INFORMATION_TYPE, servicemanager.PYS_SERVICE_STARTED,
                                   (self._svc_name_, ""))
@@ -89,8 +95,10 @@ if HAVE_WIN32:
             self._kill_child()
 
 
-def dispatch_or_console(console_fn) -> int:
+def dispatch_or_console(console_fn, setup_logging=None) -> int:
     """Called with no arguments: host the service if started by SCM, else run in the console."""
+    global _setup_logging
+    _setup_logging = setup_logging
     if not HAVE_WIN32:
         return console_fn()
     try:
@@ -104,43 +112,77 @@ def dispatch_or_console(console_fn) -> int:
         raise
 
 
+def _sc(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["sc.exe", *args], capture_output=True, text=True, creationflags=CREATE_NO_WINDOW)
+
+
+def service_state() -> str:
+    """'missing', 'running', 'stopped', 'pending' or 'unknown'."""
+    if sys.platform != "win32":
+        return "unknown"
+    r = _sc("query", SERVICE_NAME)
+    out = (r.stdout or "") + (r.stderr or "")
+    if r.returncode == 1060 or "1060" in out:
+        return "missing"
+    if "RUNNING" in out:
+        return "running"
+    if "STOPPED" in out:
+        return "stopped"
+    if "PENDING" in out:
+        return "pending"
+    return "unknown"
+
+
+def _wait_state(want: str, seconds: int = 30) -> bool:
+    end = time.time() + seconds
+    while time.time() < end:
+        if service_state() == want:
+            return True
+        time.sleep(1)
+    return service_state() == want
+
+
 def service_command(action: str) -> int:
-    if not HAVE_WIN32:
+    """Install/remove/start/stop the service with Windows' own sc.exe (no pywin32 helpers)."""
+    if sys.platform != "win32":
         print("Windows service commands are available on Windows only.")
         return 1
-    exe = sys.executable
+    exe = sys.executable if getattr(sys, "frozen", False) else os.path.abspath(sys.executable)
+    bin_path = f'"{exe}"'
     if action == "install":
-        try:
-            win32serviceutil.InstallService(
-                None, SERVICE_NAME, DISPLAY_NAME, startType=win32service.SERVICE_AUTO_START,
-                exeName=f'"{exe}"', description=DESCRIPTION)
-        except Exception as e:  # noqa: BLE001
-            if getattr(e, "winerror", None) != 1073:  # already exists
-                raise
-            win32serviceutil.ChangeServiceConfig(None, SERVICE_NAME, exeName=f'"{exe}"',
-                                                 startType=win32service.SERVICE_AUTO_START)
+        if service_state() == "missing":
+            r = _sc("create", SERVICE_NAME, "binPath=", bin_path, "start=", "auto", "DisplayName=", DISPLAY_NAME)
+        else:
+            r = _sc("config", SERVICE_NAME, "binPath=", bin_path, "start=", "auto", "DisplayName=", DISPLAY_NAME)
+        if r.returncode != 0:
+            print("Service install failed:", (r.stdout or r.stderr).strip())
+            return 1
+        _sc("description", SERVICE_NAME, DESCRIPTION)
         # restart the service automatically if the supervisor itself fails
-        subprocess.run(["sc.exe", "failure", SERVICE_NAME, "reset=", "86400", "actions=",
-                        "restart/5000/restart/10000/restart/30000"], capture_output=True, creationflags=CREATE_NO_WINDOW)
+        _sc("failure", SERVICE_NAME, "reset=", "86400", "actions=", "restart/5000/restart/10000/restart/30000")
         print("Service installed")
-    elif action == "remove":
-        try:
-            win32serviceutil.StopService(SERVICE_NAME)
-            time.sleep(2)
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            win32serviceutil.RemoveService(SERVICE_NAME)
-        except Exception:  # noqa: BLE001
-            pass
+        return 0
+    if action == "remove":
+        if service_state() != "missing":
+            _sc("stop", SERVICE_NAME)
+            _wait_state("stopped", 20)
+            _sc("delete", SERVICE_NAME)
         print("Service removed")
-    elif action == "start":
-        win32serviceutil.StartService(SERVICE_NAME)
-    elif action == "stop":
-        try:
-            win32serviceutil.StopService(SERVICE_NAME)
-        except Exception:  # noqa: BLE001
-            pass
-    elif action == "restart":
-        win32serviceutil.RestartService(SERVICE_NAME)
-    return 0
+        return 0
+    if action == "start":
+        if service_state() == "running":
+            return 0
+        r = _sc("start", SERVICE_NAME)
+        if r.returncode not in (0, 1056):  # 1056 = already running
+            print("Service start failed:", (r.stdout or r.stderr).strip())
+            return 1
+        return 0 if _wait_state("running", 30) else 1
+    if action == "stop":
+        if service_state() == "running":
+            _sc("stop", SERVICE_NAME)
+            _wait_state("stopped", 30)
+        return 0
+    if action == "restart":
+        service_command("stop")
+        return service_command("start")
+    return 2
