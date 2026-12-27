@@ -1,6 +1,5 @@
 # Builds the Windows installer (setup .exe) and the Android POS app (.apk).
-# Licensing values (app ID, public key) are already in backend/app/licensing/license_config.py.
-# Optional repository secrets LIC_APP_ID / LIC_PUBLIC_KEY override them for a different application.
+# Licensing values (app ID, public key) are compiled in: backend/app/licensing/license_config.py.
 # The APK is signed with the Flutter debug key; see README to sign it with your own release key.
 name: Build
 
@@ -18,6 +17,104 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check project files
+        shell: python
+        run: |
+          import os, sys
+          need = '''
+          backend/app/__init__.py
+          backend/app/config.py
+          backend/app/db.py
+          backend/app/licensing/__init__.py
+          backend/app/licensing/license_client.py
+          backend/app/licensing/license_config.py
+          backend/app/licensing/service.py
+          backend/app/main.py
+          backend/app/models.py
+          backend/app/routers/__init__.py
+          backend/app/routers/auth.py
+          backend/app/routers/dashboard.py
+          backend/app/routers/license.py
+          backend/app/routers/masters.py
+          backend/app/routers/public.py
+          backend/app/routers/reports.py
+          backend/app/routers/scan.py
+          backend/app/routers/settings.py
+          backend/app/routers/trips.py
+          backend/app/routers/users.py
+          backend/app/security.py
+          backend/app/services/__init__.py
+          backend/app/services/analytics.py
+          backend/app/services/metrics.py
+          backend/app/services/notify.py
+          backend/app/services/reports.py
+          backend/app/services/settings_store.py
+          backend/app/services/system.py
+          backend/app/services/trips.py
+          backend/assets/app_icon.png
+          backend/assets/client_logo.png
+          backend/assets/isens_logo.png
+          backend/assets/isens_logo_white.png
+          backend/gdt_server.py
+          backend/requirements-dev.txt
+          backend/requirements.txt
+          backend/tests/conftest.py
+          backend/tests/dev_server.py
+          backend/tests/e2e_web.py
+          backend/tests/helpers.py
+          backend/tests/seed_demo.py
+          backend/tests/shots.py
+          backend/tests/test_api.py
+          backend/tests/test_license.py
+          backend/tests/vendor_sim.py
+          backend/winservice.py
+          frontend/index.html
+          frontend/package-lock.json
+          frontend/package.json
+          frontend/public/icons/apple-touch-icon.png
+          frontend/public/icons/favicon-64.png
+          frontend/public/icons/icon-192.png
+          frontend/public/icons/icon-512.png
+          frontend/public/icons/maskable-512.png
+          frontend/src/App.jsx
+          frontend/src/components/Layout.jsx
+          frontend/src/lib/api.js
+          frontend/src/lib/app.jsx
+          frontend/src/lib/format.js
+          frontend/src/lib/ui.jsx
+          frontend/src/main.jsx
+          frontend/src/pages/Dashboard.jsx
+          frontend/src/pages/Docks.jsx
+          frontend/src/pages/GatePass.jsx
+          frontend/src/pages/License.jsx
+          frontend/src/pages/Login.jsx
+          frontend/src/pages/Profile.jsx
+          frontend/src/pages/Register.jsx
+          frontend/src/pages/Reports.jsx
+          frontend/src/pages/Scan.jsx
+          frontend/src/pages/Settings.jsx
+          frontend/src/pages/Transporters.jsx
+          frontend/src/pages/TripDetail.jsx
+          frontend/src/pages/Trips.jsx
+          frontend/src/pages/Users.jsx
+          frontend/src/styles.css
+          frontend/vite.config.js
+          packaging/app.ico
+          packaging/build_windows.bat
+          packaging/gdt.spec
+          packaging/inject_license.py
+          packaging/installer.iss
+          packaging/version_info.txt
+          packaging/wizard-side.bmp
+          packaging/wizard-small.bmp
+          '''.split()
+          missing = [f for f in need if not os.path.isfile(f)]
+          if missing:
+              print("These files are missing in the GitHub repository. Upload them into the folder shown:")
+              for f in missing:
+                  print("  MISSING:", f)
+              sys.exit(1)
+          print("All", len(need), "project files present.")
       - uses: actions/setup-node@v4
         with: { node-version: "20", cache: npm, cache-dependency-path: frontend/package-lock.json }
       - uses: actions/setup-python@v5
@@ -30,11 +127,6 @@ jobs:
       - name: Run backend tests
         working-directory: backend
         run: python -m pytest -q -p no:warnings
-      - name: Write license constants
-        env:
-          LIC_APP_ID: ${{ secrets.LIC_APP_ID }}
-          LIC_PUBLIC_KEY: ${{ secrets.LIC_PUBLIC_KEY }}
-        run: python packaging/inject_license.py
       - name: PyInstaller bundle
         run: pyinstaller packaging/gdt.spec --noconfirm --clean --distpath dist --workpath build
       - name: Smoke test bundled server
@@ -61,6 +153,38 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check project files
+        shell: python
+        run: |
+          import os, sys
+          need = '''
+          mobile/analysis_options.yaml
+          mobile/android_overrides/MainActivity.kt
+          mobile/assets/icon/app_icon.png
+          mobile/assets/icon/app_icon_foreground.png
+          mobile/assets/icon/isens_logo.png
+          mobile/assets/icon/isens_logo_white.png
+          mobile/lib/api.dart
+          mobile/lib/main.dart
+          mobile/lib/scanner.dart
+          mobile/lib/screens/home_screen.dart
+          mobile/lib/screens/login_screen.dart
+          mobile/lib/screens/result_screen.dart
+          mobile/lib/screens/settings_screen.dart
+          mobile/lib/screens/setup_screen.dart
+          mobile/lib/theme.dart
+          mobile/lib/widgets.dart
+          mobile/pubspec.yaml
+          mobile/test/widget_test.dart
+          mobile/tool/patch_android.py
+          '''.split()
+          missing = [f for f in need if not os.path.isfile(f)]
+          if missing:
+              print("These files are missing in the GitHub repository. Upload them into the folder shown:")
+              for f in missing:
+                  print("  MISSING:", f)
+              sys.exit(1)
+          print("All", len(need), "mobile files present.")
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "17" }
       - uses: subosito/flutter-action@v2
